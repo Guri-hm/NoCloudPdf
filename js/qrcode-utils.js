@@ -234,6 +234,8 @@ let currentCameraId = null;
 let resizeObserver = null;
 let resizeTimeout = null;
 let dotNetReference = null;
+let recentScans = new Map();
+const scanDuplicateInterval = 10000;
 
 /**
  * 利用可能なカメラデバイス一覧を取得
@@ -282,7 +284,7 @@ window.getPreferredCamera = async function() {
  * QRコードスキャナーを開始
  * @param {string} elementId - スキャナーを表示する要素のID
  * @param {string} cameraId - 使用するカメラID（nullの場合は優先カメラ）
- * @param {function} onScanSuccess - スキャン成功時のコールバック
+ * @param {object} dotNetRef - スキャン成功時の通知先
  * @returns {Promise<string>} 使用中のカメラID
  */
 window.startQrScanner = async function(elementId, cameraId = null, dotNetRef = null) {
@@ -309,8 +311,12 @@ window.startQrScanner = async function(elementId, cameraId = null, dotNetRef = n
         }
 
         activeScanner = new Html5Qrcode(elementId);
+        const scanner = activeScanner;
+        const scannerRecentScans = new Map();
+        recentScans = scannerRecentScans;
         currentCameraId = cameraId;
         dotNetReference = dotNetRef;
+        let notificationPending = false;
 
         const config = {
             fps: 10,
@@ -343,38 +349,31 @@ window.startQrScanner = async function(elementId, cameraId = null, dotNetRef = n
         await activeScanner.start(
             cameraId,
             config,
-            (decodedText, decodedResult) => {
-                // スキャン成功時の処理
-                // 文字コードの自動検出を試みる（Shift_JISやUTF-8など）
-                let text = decodedText;
-                
-                // デコード結果にバイト配列がある場合、複数の文字コードで試行
-                if (decodedResult && decodedResult.result && decodedResult.result.rawBytes) {
+            (decodedText) => {
+                if (!dotNetRef || notificationPending || activeScanner !== scanner) return;
+
+                const now = Date.now();
+                for (const [text, timestamp] of scannerRecentScans) {
+                    if (now - timestamp >= scanDuplicateInterval) scannerRecentScans.delete(text);
+                }
+                if (scannerRecentScans.has(decodedText)) return;
+
+                notificationPending = true;
+                scannerRecentScans.set(decodedText, now);
+                setTimeout(async () => {
                     try {
-                        // まずUTF-8として解釈
-                        const decoder = new TextDecoder('utf-8');
-                        const utf8Text = decoder.decode(new Uint8Array(decodedResult.result.rawBytes));
-                        
-                        // 文字化けチェック（�が含まれていたらShift_JISを試行）
-                        if (!utf8Text.includes('�')) {
-                            text = utf8Text;
-                        } else {
-                            // Shift_JISで再試行
-                            try {
-                                const sjisDecoder = new TextDecoder('shift_jis');
-                                text = sjisDecoder.decode(new Uint8Array(decodedResult.result.rawBytes));
-                            } catch (e) {
-                                // Shift_JIS失敗時は元のテキストを使用
-                            }
+                        if (activeScanner !== scanner) {
+                            scannerRecentScans.delete(decodedText);
+                            return;
                         }
-                    } catch (e) {
-                        // デコード失敗時は元のテキストを使用
+                        await dotNetRef.invokeMethodAsync('OnQrCodeScanned', decodedText);
+                    } catch (error) {
+                        scannerRecentScans.delete(decodedText);
+                        console.error('Failed to notify QR scan result:', error);
+                    } finally {
+                        notificationPending = false;
                     }
-                }
-                
-                if (dotNetRef) {
-                    dotNetRef.invokeMethodAsync('OnQrCodeScanned', text);
-                }
+                }, 0);
             },
             (errorMessage) => {
                 // エラーは無視（連続スキャン中は頻繁に発生）
@@ -400,6 +399,11 @@ window.startQrScanner = async function(elementId, cameraId = null, dotNetRef = n
         console.error('Failed to start QR scanner:', error);
         throw error;
     }
+};
+
+window.forgetQrScan = function(text) {
+    if (text == null) recentScans.clear();
+    else recentScans.delete(text);
 };
 
 /**
