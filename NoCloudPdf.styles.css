@@ -606,7 +606,8 @@ main[b-zdpdkgcm98] {
 }
 
 #edit-canvas-container[data-tool="Select"][b-us3e0upuex],
-#edit-canvas-container[data-tool="Cover"][b-us3e0upuex] {
+#edit-canvas-container[data-tool="Cover"][b-us3e0upuex],
+#edit-canvas-container[data-tool="Pen"][b-us3e0upuex] {
     touch-action: none;
 }
 
@@ -620,19 +621,40 @@ main[b-zdpdkgcm98] {
 }
 
 #edit-canvas-container[data-tool="Cover"][b-us3e0upuex],
+#edit-canvas-container[data-tool="Pen"][b-us3e0upuex],
 #edit-canvas-container[data-tool="Eraser"][b-us3e0upuex] {
     cursor: crosshair;
 }
 
-#edit-canvas-container:is([data-tool="Cover"], [data-tool="Eraser"]) .edit-element[b-us3e0upuex],
-#edit-canvas-container:is([data-tool="Cover"], [data-tool="Eraser"]) .edit-element[b-us3e0upuex]  * {
+#edit-canvas-container:is([data-tool="Cover"], [data-tool="Pen"], [data-tool="Eraser"]) .edit-element[b-us3e0upuex],
+#edit-canvas-container:is([data-tool="Cover"], [data-tool="Pen"], [data-tool="Eraser"]) .edit-element[b-us3e0upuex]  * {
     pointer-events: none;
 }
 
 .cover-element[b-us3e0upuex],
-.cover-preview[b-us3e0upuex] {
+.cover-preview[b-us3e0upuex],
+.stroke-element[b-us3e0upuex],
+.stroke-preview[b-us3e0upuex] {
     position: absolute;
     pointer-events: none;
+}
+
+#edit-canvas-container[data-tool="Eraser"] .stroke-element polyline[b-us3e0upuex] {
+    pointer-events: stroke;
+    cursor: pointer;
+}
+
+#edit-canvas-container[data-tool="Eraser"] .stroke-element circle[b-us3e0upuex] {
+    pointer-events: visibleFill;
+    cursor: pointer;
+}
+
+.stroke-element[b-us3e0upuex],
+.stroke-preview[b-us3e0upuex] {
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
 }
 
 #edit-canvas-container[data-tool="Eraser"] .cover-element[b-us3e0upuex] {

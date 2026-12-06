@@ -1163,7 +1163,7 @@ window.unlockPdf = async function (pdfData, password) {
 // PDF編集（テキスト・画像・塗りつぶし追加）
 // ========================================
 window.editPdfPageWithElements = async function (pdfBase64, editJson, pdfTransform) {
-    const { PDFDocument, degrees } = PDFLib;
+    const { PDFDocument, degrees, LineCapStyle } = PDFLib;
     const editElements = JSON.parse(editJson);
 
     if (editElements.some(el => el.Type === 0 || el.Type === "Text") && !PDFLib._fontkitRegistered) {
@@ -1182,27 +1182,46 @@ window.editPdfPageWithElements = async function (pdfBase64, editJson, pdfTransfo
 
     const fontManager = new PdfFontManager(pdfDoc);
 
+    function drawingTransform() {
+        if (!pdfTransform || pdfTransform.length !== 6 || !pdfTransform.every(Number.isFinite)) {
+            throw new Error("描画を配置するためのページ座標を取得できませんでした。");
+        }
+        const [a, b, c, d, tx, ty] = pdfTransform;
+        const determinant = a * d - b * c;
+        if (!determinant) throw new Error("ページ座標を変換できませんでした。");
+        return {
+            toPdfPoint: (x, y) => ({
+                x: (d * (x - tx) - c * (y - ty)) / determinant,
+                y: (a * (y - ty) - b * (x - tx)) / determinant
+            }),
+            scale: 1 / Math.sqrt(Math.abs(determinant))
+        };
+    }
+
     for (const el of editElements) {
         if (el.Type === 2 || el.Type === "Cover") {
-            if (!pdfTransform || pdfTransform.length !== 6 || !pdfTransform.every(Number.isFinite)) {
-                throw new Error("塗りつぶしを配置するためのページ座標を取得できませんでした。");
-            }
-            const [a, b, c, d, tx, ty] = pdfTransform;
-            const determinant = a * d - b * c;
-            if (!determinant) throw new Error("ページ座標を変換できませんでした。");
-            const toPdfPoint = (x, y) => [
-                (d * (x - tx) - c * (y - ty)) / determinant,
-                (a * (y - ty) - b * (x - tx)) / determinant
-            ];
-            const [x1, y1] = toPdfPoint(el.X, el.Y);
-            const [x2, y2] = toPdfPoint(el.X + el.Width, el.Y + el.Height);
+            const { toPdfPoint } = drawingTransform();
+            const p1 = toPdfPoint(el.X, el.Y);
+            const p2 = toPdfPoint(el.X + el.Width, el.Y + el.Height);
             page.drawRectangle({
-                x: Math.min(x1, x2),
-                y: Math.min(y1, y2),
-                width: Math.abs(x2 - x1),
-                height: Math.abs(y2 - y1),
+                x: Math.min(p1.x, p2.x),
+                y: Math.min(p1.y, p2.y),
+                width: Math.abs(p2.x - p1.x),
+                height: Math.abs(p2.y - p1.y),
                 color: hexToRgb(el.Color)
             });
+        } else if (el.Type === 3 || el.Type === "Stroke") {
+            const { toPdfPoint, scale } = drawingTransform();
+            const points = el.Points.map(p => toPdfPoint(p.X, p.Y));
+            const thickness = el.StrokeWidth * scale;
+            const color = hexToRgb(el.Color);
+            if (points.length === 1) {
+                page.drawCircle({ ...points[0], size: thickness / 2, color });
+            } else {
+                for (let i = 1; i < points.length; i++) {
+                    page.drawLine({ start: points[i - 1], end: points[i], thickness, color, lineCap: LineCapStyle.Round });
+                }
+            }
         } else if (el.Type === 0 || el.Type === "Text") {
             // ...existing text rendering code...
             const font = await fontManager.getFont(el.Text, {
