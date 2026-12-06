@@ -124,6 +124,41 @@ test('editor fill is saved over the selected area of a rotated, cropped PDF with
     await pdf.destroy();
 });
 
+test('editor pen saves colored strokes and dots at the correct rotated PDF coordinates', async () => {
+    const app = createApp();
+    const doc = await PDFLib.PDFDocument.create();
+    const page = doc.addPage([200, 300]);
+    page.setCropBox(10, 20, 160, 240);
+    const base64 = Buffer.from(await doc.save()).toString('base64');
+    const pdf = await pdfjs.getDocument({ data: Uint8Array.from(Buffer.from(base64, 'base64')) }).promise;
+    const pdfPage = await pdf.getPage(1);
+    const stroke = { Type: 3, Points: [{ X: 15, Y: 25 }, { X: 45, Y: 70 }], StrokeWidth: 12, Color: '#ff0000' };
+    const dot = { ...stroke, Points: [stroke.Points[0]], Color: '#0000ff' };
+    const expected = {
+        0: [25, 235, 55, 190],
+        90: [35, 35, 80, 65],
+        180: [155, 45, 125, 90],
+        270: [145, 245, 100, 215]
+    };
+
+    for (const rotation of [0, 90, 180, 270]) {
+        const { transform } = pdfPage.getViewport({ scale: 1, rotation });
+        const result = await app.editPdfPageWithElements(base64, JSON.stringify([stroke, dot]), transform);
+        const output = await PDFLib.PDFDocument.load(Buffer.from(result, 'base64'));
+        const contents = output.getPage(0).node.Contents();
+        const commands = Array.from({ length: contents.size() }, (_, i) =>
+            new TextDecoder().decode(PDFLib.decodePDFRawStream(contents.lookup(i, PDFLib.PDFRawStream)).decode())).join('\n');
+        const [x1, y1, x2, y2] = expected[rotation];
+        assert.ok(commands.includes(`${x1} ${y1} m\n${x2} ${y2} l`), commands);
+        assert.ok(commands.includes('12 w\n[] 0 d'), commands);
+        assert.ok(commands.includes('1 J'), commands);
+        assert.ok(commands.includes('1 0 0 RG'), commands);
+        assert.ok(commands.includes('0 0 1 rg'), commands);
+        assert.ok(commands.includes(`${x1 - 6} ${y1} m`), commands);
+    }
+    await pdf.destroy();
+});
+
 test('vector tiles retain the requested rotation, including after combining', async () => {
     const app = createApp();
     const base64 = Buffer.from(await pdfBytes([270])).toString('base64');

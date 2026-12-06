@@ -447,10 +447,34 @@ window.registerEditPageCanvasHandlers = function (dotNetRef) {
     const page = container.querySelector('.pdf-page');
     const canvas = page.querySelector('canvas');
     const preview = page.querySelector('.cover-preview');
+    const strokePreview = page.querySelector('.stroke-preview');
+    const previewLine = strokePreview.querySelector('polyline');
+    const previewDot = strokePreview.querySelector('circle');
     editCanvasListeners = new AbortController();
     const { signal } = editCanvasListeners;
     let gesture;
     let suppressClick = false;
+
+    function reportDrawingError(error, message) {
+        console.error(message, error);
+        dotNetRef.invokeMethodAsync('ShowDrawingError', message).catch(console.error);
+    }
+
+    document.addEventListener('click', async e => {
+        if (!e.target.closest?.('#edit-eyedropper')) return;
+        if (!window.EyeDropper) {
+            reportDrawingError(new Error('EyeDropper API unavailable'),
+                'このブラウザーではスポイトを利用できません。色選択から指定してください。');
+            return;
+        }
+        try {
+            const result = await new window.EyeDropper().open();
+            await dotNetRef.invokeMethodAsync('SetDrawingColor', result.sRGBHex);
+        } catch (error) {
+            if (error.name !== 'AbortError')
+                reportDrawingError(error, 'スポイトで色を取得できませんでした。');
+        }
+    }, { signal });
 
     function coverBounds(e) {
         const { bounds, x, y } = gesture;
@@ -471,13 +495,38 @@ window.registerEditPageCanvasHandlers = function (dotNetRef) {
             if (container.scrollWidth <= container.clientWidth && container.scrollHeight <= container.clientHeight) return;
             gesture = { tool, id: e.pointerId, x: e.clientX, y: e.clientY,
                 left: container.scrollLeft, top: container.scrollTop, moved: false };
-        } else if (tool === 'Cover' && e.target === canvas) {
+        } else if ((tool === 'Cover' || tool === 'Pen') && e.target === canvas) {
             const bounds = canvas.getBoundingClientRect();
-            gesture = { tool, id: e.pointerId, bounds, x: e.clientX - bounds.left, y: e.clientY - bounds.top };
-            preview.style.backgroundColor = container.dataset.coverColor;
+            gesture = { tool, id: e.pointerId, bounds, x: e.clientX - bounds.left, y: e.clientY - bounds.top,
+                color: container.dataset.coverColor, width: Number(container.dataset.penWidth) };
+            if (tool === 'Cover') {
+                preview.style.backgroundColor = gesture.color;
+            } else {
+                gesture.points = [];
+                previewLine.setAttribute('stroke', gesture.color);
+                previewLine.setAttribute('stroke-width', gesture.width);
+                previewDot.setAttribute('fill', gesture.color);
+                previewDot.setAttribute('r', gesture.width / 2);
+                addStrokePoint(e);
+                strokePreview.removeAttribute('hidden');
+            }
             container.setPointerCapture(e.pointerId);
         }
     }, { signal });
+
+    function addStrokePoint(e) {
+        const { bounds, points } = gesture;
+        const x = Math.max(0, Math.min(1, (e.clientX - bounds.left) / bounds.width));
+        const y = Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height));
+        const last = points[points.length - 1];
+        if (last && last.x === x && last.y === y) return;
+        points.push({ x, y });
+        const viewBox = strokePreview.viewBox.baseVal;
+        previewLine.setAttribute('points', points.map(p => `${p.x * viewBox.width},${p.y * viewBox.height}`).join(' '));
+        previewDot.setAttribute('cx', x * viewBox.width);
+        previewDot.setAttribute('cy', y * viewBox.height);
+        previewDot.style.display = points.length === 1 ? '' : 'none';
+    }
 
     window.addEventListener('pointermove', e => {
         if (gesture?.id !== e.pointerId) return;
@@ -492,13 +541,16 @@ window.registerEditPageCanvasHandlers = function (dotNetRef) {
             }
             container.scrollLeft = gesture.left - dx;
             container.scrollTop = gesture.top - dy;
-        } else {
+        } else if (gesture.tool === 'Cover') {
             const [x, y, width, height] = coverBounds(e);
             preview.style.left = `${x}px`;
             preview.style.top = `${y}px`;
             preview.style.width = `${width}px`;
             preview.style.height = `${height}px`;
             preview.hidden = false;
+        } else {
+            const coalesced = e.getCoalescedEvents?.();
+            for (const point of coalesced?.length ? coalesced : [e]) addStrokePoint(point);
         }
     }, { signal });
 
@@ -509,11 +561,17 @@ window.registerEditPageCanvasHandlers = function (dotNetRef) {
             const bounds = gesture.bounds;
             if (width >= 2 && height >= 2) {
                 dotNetRef.invokeMethodAsync('AddCover', x / bounds.width, y / bounds.height,
-                    width / bounds.width, height / bounds.height).catch(console.error);
+                    width / bounds.width, height / bounds.height, gesture.color)
+                    .catch(error => reportDrawingError(error, '矩形を追加できませんでした。'));
             }
+        } else if (e.type === 'pointerup' && gesture.tool === 'Pen') {
+            addStrokePoint(e);
+            dotNetRef.invokeMethodAsync('AddStroke', gesture.points, gesture.width, gesture.color)
+                .catch(error => reportDrawingError(error, 'ペンの線を追加できませんでした。'));
         }
-        suppressClick = gesture.tool === 'Cover' || gesture.moved;
+        suppressClick = gesture.tool === 'Cover' || gesture.tool === 'Pen' || gesture.moved;
         preview.hidden = true;
+        strokePreview.setAttribute('hidden', '');
         container.removeAttribute('data-panning');
         gesture = undefined;
     }

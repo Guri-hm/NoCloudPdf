@@ -46,18 +46,6 @@
                                     var targetElement = editingElement ?? selectedElement;
                                     var fontFamilyOptions = GetFontFamilyOptions(targetElement);
                                 }
-                                @if (currentTool == EditTool.Cover)
-                                {
-                                    <label class="flex items-center gap-2 text-sm">
-                                        塗りつぶし色
-                                        <input type="color" class="w-8 h-8" @bind="coverColor" @bind:event="oninput" />
-                                    </label>
-                                    <span class="text-sm">ドラッグして範囲を覆います（元の文字は削除されません）</span>
-                                }
-                                @if (currentTool == EditTool.Eraser)
-                                {
-                                    <span class="text-sm">保存前の塗りつぶしをクリックして取り除きます</span>
-                                }
                                 <SelectBox 
                                     Id="font-family-select"
                                     Label="フォント"
@@ -112,6 +100,32 @@
                                     @onmousedown:stopPropagation/>
                             </div>
                     }
+                    @if (currentTool is EditTool.Cover or EditTool.Pen)
+                    {
+                        <div class="flex flex-wrap items-center gap-2 w-full">
+                            <label class="flex items-center gap-2 text-sm">
+                                色
+                                <input type="color" class="w-8 h-8" @bind="coverColor" @bind:event="oninput" />
+                            </label>
+                            <button type="button" id="edit-eyedropper" title="画面から色を取得"
+                                    class="h-8 px-2 rounded bg-white text-black hover:bg-gray-200">
+                                スポイト
+                            </button>
+                            @if (currentTool == EditTool.Pen)
+                            {
+                                <label class="flex items-center gap-2 text-sm">
+                                    太さ
+                                    <input type="range" min="1" max="100" step="1" @bind="penWidth" @bind:event="oninput" />
+                                    <span>@penWidth px</span>
+                                </label>
+                            }
+                            <span class="text-sm">元のPDFの文字は削除されません</span>
+                        </div>
+                    }
+                    @if (currentTool == EditTool.Eraser)
+                    {
+                        <span class="text-sm">保存前の矩形やペンの線をクリックして取り除きます</span>
+                    }
                     @if (currentTool == EditTool.Image)
                     {
                         <div class="flex flex-wrap items-center gap-2 w-full">
@@ -139,7 +153,7 @@
     <!-- メインエディタエリア -->
     <div id="edit-canvas-container" class="flex-1 w-full overflow-auto flex items-start custom-scrollbar
     @(currentTool == EditTool.Text ? " cursor-text" : "")"
-    data-tool="@currentTool" data-cover-color="@coverColor" data-ready="@(editorReady ? "true" : "false")"
+    data-tool="@currentTool" data-cover-color="@coverColor" data-pen-width="@penWidth" data-ready="@(editorReady ? "true" : "false")"
     @onmouseup="OnElementMouseUp">
                 <!-- PDF ページ -->
                 <div class="pdf-page bg-white shadow-lg relative"
@@ -152,7 +166,7 @@
                             class="absolute inset-0"></canvas>
 
                     <!-- 編集要素 -->
-                    @foreach (var element in editElements.OrderBy(el => el.Type != ElementType.Cover))
+                    @foreach (var element in editElements.OrderBy(el => el.Type is not (ElementType.Cover or ElementType.Stroke)))
                     {
                         @if (element.Type == ElementType.Text)
                         {
@@ -289,8 +303,28 @@
                                  style="left:@(element.X * zoomLevel)px; top:@(element.Y * zoomLevel)px; width:@(element.Width * zoomLevel)px; height:@(element.Height * zoomLevel)px; background-color:@element.Color;"
                                  @onclick="() => EraseCover(element.Id)" @onclick:stopPropagation></div>
                         }
+                        else if (element.Type == ElementType.Stroke)
+                        {
+                            <svg @key="element.Id" class="stroke-element" viewBox="0 0 @pageWidth @pageHeight">
+                                @if (element.Points.Count == 1)
+                                {
+                                    <circle cx="@element.Points[0].X" cy="@element.Points[0].Y" r="@(element.StrokeWidth / 2.0)"
+                                            fill="@element.Color" @onclick="() => EraseCover(element.Id)" @onclick:stopPropagation />
+                                }
+                                else
+                                {
+                                    <polyline points="@StrokePoints(element.Points)" fill="none" stroke="@element.Color"
+                                              stroke-width="@element.StrokeWidth" stroke-linecap="round" stroke-linejoin="round"
+                                              @onclick="() => EraseCover(element.Id)" @onclick:stopPropagation />
+                                }
+                            </svg>
+                        }
                     }
                     <div class="cover-preview" hidden></div>
+                    <svg class="stroke-preview" viewBox="0 0 @pageWidth @pageHeight" hidden>
+                        <polyline fill="none" stroke-linecap="round" stroke-linejoin="round" />
+                        <circle />
+                    </svg>
                 </div>
         
     </div>
@@ -332,6 +366,7 @@
     private EditTool currentTool = EditTool.Select;
     private bool editorReady;
     private string coverColor = "#ffffff";
+    private int penWidth = 12;
 
     private bool ignoreNextPageClick = false;
     private bool ignoreTextBlur = false;
@@ -552,7 +587,18 @@
         new ToggleButtonItem<EditTool>
         {
             Value = EditTool.Cover,
-            Label = "塗りつぶし",
+            Label = "矩形で塗りつぶし",
+            IconFragment = builder =>
+            {
+                builder.OpenComponent(0, typeof(CoverRectIcon));
+                builder.AddAttribute(1, "Class", "w-6 h-6");
+                builder.CloseComponent();
+            }
+        },
+        new ToggleButtonItem<EditTool>
+        {
+            Value = EditTool.Pen,
+            Label = "ペン",
             IconFragment = builder =>
             {
                 builder.OpenComponent(0, typeof(PenIcon));
@@ -864,8 +910,17 @@
 
     private List<EditElement> editElements = new();
 
-    private enum EditTool { Select, Text, Image, Cover, Eraser }
-    private enum ElementType { Text, Image, Cover }
+    private enum EditTool { Select, Text, Image, Cover, Eraser, Pen }
+    private enum ElementType { Text, Image, Cover, Stroke }
+
+    public class StrokePoint
+    {
+        public double X { get; set; }
+        public double Y { get; set; }
+    }
+
+    private static string StrokePoints(IEnumerable<StrokePoint> points) =>
+        string.Join(" ", points.Select(p => FormattableString.Invariant($"{p.X},{p.Y}")));
 
     private class EditElement
     {
@@ -890,6 +945,8 @@
         public int Rotation { get; set; } = 0;
         public bool FlipHorizontal { get; set; } = false; 
         public bool FlipVertical { get; set; } = false; 
+        public List<StrokePoint> Points { get; set; } = new();
+        public int StrokeWidth { get; set; }
     }
 
     private string _textColor = "#000000";
@@ -2209,7 +2266,7 @@ private async void FitToHeight()
     }
 
     [JSInvokable]
-    public void AddCover(double x, double y, double width, double height)
+    public void AddCover(double x, double y, double width, double height, string color)
     {
         if (!editorReady || currentTool != EditTool.Cover) return;
         editElements.Add(new EditElement
@@ -2219,10 +2276,34 @@ private async void FitToHeight()
             Y = y * pageHeight,
             Width = width * pageWidth,
             Height = height * pageHeight,
-            Color = coverColor
+            Color = color
         });
         StateHasChanged();
     }
+
+    [JSInvokable]
+    public void AddStroke(StrokePoint[] points, int width, string color)
+    {
+        if (!editorReady || currentTool != EditTool.Pen || points.Length == 0) return;
+        editElements.Add(new EditElement
+        {
+            Type = ElementType.Stroke,
+            Points = points.Select(p => new StrokePoint { X = p.X * pageWidth, Y = p.Y * pageHeight }).ToList(),
+            StrokeWidth = width,
+            Color = color
+        });
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public void SetDrawingColor(string color)
+    {
+        coverColor = color;
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public Task ShowDrawingError(string message) => MessageService.ShowAsync(message, MessageType.Error);
 
     private void EraseCover(string elementId)
     {
@@ -2278,7 +2359,7 @@ private async void FitToHeight()
     }
     private async Task OnPageClick(MouseEventArgs e)
     {
-        if (!editorReady || currentTool is EditTool.Cover or EditTool.Eraser) return;
+        if (!editorReady || currentTool is EditTool.Cover or EditTool.Pen or EditTool.Eraser) return;
         // リサイズ/ドラッグ中はページクリックを無視
         if (isResizingOrDragging)
         {
@@ -2441,9 +2522,9 @@ private async void FitToHeight()
     private List<EditElement> GetElementsForSave(int pageWidth, int pageHeight, int rotateAngle)
     {
         var result = new List<EditElement>();
-        foreach (var el in editElements.OrderBy(el => el.Type != ElementType.Cover))
+        foreach (var el in editElements.OrderBy(el => el.Type is not (ElementType.Cover or ElementType.Stroke)))
         {
-            if (el.Type == ElementType.Cover)
+            if (el.Type is ElementType.Cover or ElementType.Stroke)
             {
                 // 塗りつぶしは PDF.js のビューポートを使って保存時に PDF 座標へ戻す。
                 result.Add(el);
